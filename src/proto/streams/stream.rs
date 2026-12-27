@@ -6,6 +6,28 @@ use std::fmt;
 use std::task::{Context, Waker};
 use std::time::Instant;
 
+/// Monotonic milliseconds for reset-stream expiry.
+///
+/// `Instant::now()` panics on wasm32-unknown-unknown ("time not
+/// implemented"), which is exactly where this fork runs (the Helium
+/// engine). Native targets get a real monotonic clock; wasm gets a
+/// coarse counter advanced per call — reset expiry is a memory-
+/// retention timeout, so call-count time at ~16ms/step is faithful
+/// enough and can never panic.
+pub(crate) fn reset_now_ms() -> u64 {
+    #[cfg(target_arch = "wasm32")]
+    {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static CLOCK: AtomicU64 = AtomicU64::new(0);
+        CLOCK.fetch_add(16, Ordering::Relaxed) + 16
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        START.get_or_init(Instant::now).elapsed().as_millis() as u64
+    }
+}
+
 /// Tracks Stream related state
 ///
 /// # Reference counting
@@ -91,8 +113,8 @@ pub(super) struct Stream {
     /// True if the stream is waiting to send a window update
     pub is_pending_window_update: bool,
 
-    /// The time when this stream may have been locally reset.
-    pub reset_at: Option<Instant>,
+    /// Monotonic-ms timestamp when this stream may have been locally reset.
+    pub reset_at: Option<u64>,
 
     /// Next node in list of reset streams that should expire eventually
     pub next_reset_expire: Option<store::Key>,
@@ -589,7 +611,7 @@ impl store::Next for NextResetExpire {
 
     fn set_queued(stream: &mut Stream, val: bool) {
         if val {
-            stream.reset_at = Some(Instant::now());
+            stream.reset_at = Some(reset_now_ms());
         } else {
             stream.reset_at = None;
         }

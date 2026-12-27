@@ -8,7 +8,7 @@ use http::{HeaderMap, Request, Response};
 use std::cmp::Ordering;
 use std::io;
 use std::task::{Context, Poll, Waker};
-use std::time::Instant;
+use super::stream::reset_now_ms;
 
 #[derive(Debug)]
 pub(super) struct Recv {
@@ -1079,14 +1079,14 @@ impl Recv {
 
     pub fn clear_expired_reset_streams(&mut self, store: &mut Store, counts: &mut Counts) {
         if !self.pending_reset_expired.is_empty() {
-            let now = Instant::now();
+            let now = reset_now_ms();
             let reset_duration = self.reset_duration;
             while let Some(stream) = self.pending_reset_expired.pop_if(store, |stream| {
                 let reset_at = stream.reset_at.expect("reset_at must be set if in queue");
                 // rust-lang/rust#86470 tracks a bug in the standard library where `Instant`
                 // subtraction can panic (because, on some platforms, `Instant` isn't actually
                 // monotonic). We use a saturating operation to avoid this panic here.
-                now.saturating_duration_since(reset_at) > reset_duration
+                now.saturating_sub(reset_at) > u64::try_from(reset_duration.as_millis()).unwrap_or(u64::MAX)
             }) {
                 counts.dec_num_reset_streams();
                 counts.transition_after(stream);
